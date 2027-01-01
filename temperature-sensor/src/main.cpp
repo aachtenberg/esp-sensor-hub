@@ -90,6 +90,10 @@ DeviceMetrics metrics;
 
 // Deep sleep configuration
 int deepSleepSeconds = 0;  // Default disabled
+// While deep sleep is enabled, stay awake at most this long after a reset/power-up
+// (or after enabling it) so MQTT commands and OTA can get in. 0 = no window active.
+const unsigned long DEEP_SLEEP_AWAKE_WINDOW_MS = 120000;
+unsigned long awakeUntilMs = 0;
 volatile bool otaInProgress = false;  // Tracks active OTA upload to prevent sleep during transfer
 const char* DEEP_SLEEP_FILE = "/deep_sleep_seconds.txt";
 
@@ -140,6 +144,7 @@ const int WIFI_MIN_RSSI = -85;  // Defer operations if signal weaker than this
 const unsigned long publishIntervalMs = MQTT_PUBLISH_INTERVAL_MS;
 unsigned long lastWiFiCheck = 0;
 const unsigned long WIFI_CHECK_INTERVAL = WIFI_CHECK_INTERVAL_MS;
+const unsigned long WIFI_BOOT_CONNECT_TIMEOUT_MS = 30000;  // Boot-time wait before continuing offline
 unsigned long lastDisplayUpdate = 0;
 // Periodic status logging
 unsigned long lastStatusLog = 0;
@@ -361,6 +366,8 @@ String generateChipId() {
 }
 
 // Setup OTA updates
+bool otaStarted = false;
+
 void setupOTA() {
   // Set hostname for OTA
   ArduinoOTA.setHostname(deviceName);
@@ -407,6 +414,7 @@ void setupOTA() {
   });
   
   ArduinoOTA.begin();
+  otaStarted = true;
   Serial.println("[OTA] Ready");
   // Removed verbose hostname logging
 }
@@ -796,6 +804,18 @@ void enterDeepSleepIfEnabled() {
   #endif
 
   if (deepSleepSeconds > 0) {
+    if (awakeUntilMs != 0 && (long)(millis() - awakeUntilMs) < 0) {
+      return;  // Still in the awake window; loop() sleeps when it expires
+    }
+
+    #ifdef ESP32
+      // Sleeping is a successful boot. Without this, every few wakes look like a
+      // crash loop and open the config portal.
+      if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER) {
+        clearCrashLoop();
+      }
+    #endif
+
     Serial.println();
     Serial.println("========================================");
     Serial.println("  DEEP SLEEP ACTIVATED");
@@ -1178,8 +1198,35 @@ void setupWiFi() {
     return;
   }
 
-  // For non-deep-sleep devices: use WiFiManager with portal fallback
   WiFiManager wm;
+
+  // Saved credentials: never block in the config portal just because the network
+  // is unavailable. After a power outage the router boots slower than we do.
+  // loop() keeps retrying in the background.
+  if (wm.getWiFiIsSaved()) {
+    unsigned long startAttempt = millis();
+    while (WiFi.status() != WL_CONNECTED && (millis() - startAttempt) < WIFI_BOOT_CONNECT_TIMEOUT_MS) {
+      delay(100);
+    }
+
+    if (WiFi.status() == WL_CONNECTED) {
+      Serial.printf("[WiFi] Connected to %s, IP: %s, RSSI: %d dBm\n",
+                    WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), WiFi.RSSI());
+      publishEvent("wifi_connected", "Connected to " + WiFi.SSID() + " with IP " + WiFi.localIP().toString(), "info");
+      return;
+    }
+
+    #ifdef ESP32
+      // Triple-reset still opens the portal if WiFi really needs reconfiguring
+      Serial.println("[WiFi] Saved network unavailable - continuing offline, will keep retrying");
+      return;
+    #else
+      // ESP8266 has no reset detection, so offer the portal briefly before going offline
+      wm.setConfigPortalTimeout(180);
+    #endif
+  }
+
+  // No saved credentials (first-time setup), or ESP8266 fallback: WiFiManager portal
   String apName = String(deviceName);
   apName.replace(" ", "-");
   apName = "Temp-" + apName + "-Setup";
@@ -1224,8 +1271,11 @@ void setup() {
   Serial.begin(115200);
 
   // Check reset counter and crash loop FIRST (before any delays or filesystem access)
+  // Timer wakes are not resets: skip the check (and its 2s wait) to save battery
   #ifdef ESP32
-  checkResetCounter();
+  if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER) {
+    checkResetCounter();
+  }
   #endif
 
   delay(1000);
@@ -1334,6 +1384,9 @@ void setup() {
 
   // Load deep sleep configuration
   loadDeepSleepConfig();
+  #ifdef DISABLE_DEEP_SLEEP
+    deepSleepSeconds = 0;  // Ignore any saved setting on devices that never sleep
+  #endif
   loadSensorIntervalConfig();
 
   // Check if this was a wake from deep sleep or a manual reset
@@ -1344,16 +1397,11 @@ void setup() {
       Serial.println("  *** WOKE FROM DEEP SLEEP (TIMER) ***");
       Serial.println();
     } else if (deepSleepSeconds > 0) {
-      // Manual reset detected - disable deep sleep to allow user interaction
-      Serial.println();
-      Serial.println("========================================");
-      Serial.println("  MANUAL RESET DETECTED");
-      Serial.println("  Deep sleep DISABLED for this session");
-      Serial.println("  Re-enable via MQTT if needed");
-      Serial.println("========================================");
-      Serial.println();
-      deepSleepSeconds = 0;
-      saveDeepSleepConfig();
+      // Reset, battery swap or brownout: keep the saved setting, but stay awake
+      // briefly so the user can send commands or an OTA update
+      awakeUntilMs = millis() + DEEP_SLEEP_AWAKE_WINDOW_MS;
+      Serial.printf("[DEEP SLEEP] Not a timer wake - staying awake %lu seconds before sleeping\n",
+                    DEEP_SLEEP_AWAKE_WINDOW_MS / 1000);
     }
   #else
     // ESP8266: Check if reset reason indicates deep sleep wake
@@ -1409,7 +1457,6 @@ void setup() {
   setupWiFi();
 
   // Setup OTA updates (after WiFi is connected) - always available regardless of deep sleep config
-  // OTA will only listen when deepSleepSeconds == 0 (see loop())
   if (WiFi.status() == WL_CONNECTED) {
     setupOTA();
   }
@@ -1431,7 +1478,8 @@ void setup() {
     Serial.println();
     
     if (WiFi.status() != WL_CONNECTED) {
-      Serial.println("[DEEP SLEEP] ERROR: WiFi connection failed after 10s - staying awake to retry");
+      Serial.println("[DEEP SLEEP] ERROR: WiFi connection failed - will retry next wake");
+      enterDeepSleepIfEnabled();  // Returns only inside the awake window
       lastPublishTime = millis();
       return;
     }
@@ -1441,7 +1489,8 @@ void setup() {
     // STEP 2: Connect to MQTT broker
     Serial.println("[DEEP SLEEP] Step 2/4: Connecting to MQTT broker...");
     if (!ensureMqttConnected()) {
-      Serial.println("[DEEP SLEEP] ERROR: MQTT connection failed - staying awake to retry");
+      Serial.println("[DEEP SLEEP] ERROR: MQTT connection failed - will retry next wake");
+      enterDeepSleepIfEnabled();  // Returns only inside the awake window
       lastPublishTime = millis();
       return;
     }
@@ -1450,7 +1499,7 @@ void setup() {
     // STEP 3: Read temperature sensor
     Serial.println("[DEEP SLEEP] Step 3/4: Reading temperature sensor...");
     updateTemperatures();
-    Serial.printf("[DEEP SLEEP] ✓ Temperature: %.2f°C\n", temperatureC);
+    Serial.printf("[DEEP SLEEP] ✓ Temperature: %s°C\n", temperatureC.c_str());
 
     // STEP 4: Publish to MQTT
     Serial.println("[DEEP SLEEP] Step 4/4: Publishing to MQTT...");
@@ -1478,7 +1527,7 @@ void setup() {
         break;
       }
       mqttClient.loop();  // Process incoming MQTT messages
-      if (deepSleepSeconds == 0) {
+      if (otaStarted) {
         ArduinoOTA.handle();
       }
       delay(10);
@@ -1491,7 +1540,8 @@ void setup() {
     } else if (deepSleepSeconds == 0) {
       Serial.println("[DEEP SLEEP] Disabled via MQTT - continuing normal operation");
     } else {
-      Serial.println("[DEEP SLEEP] Initial publish failed - staying awake to retry");
+      Serial.println("[DEEP SLEEP] Initial publish failed - will retry next wake");
+      enterDeepSleepIfEnabled();  // Returns only inside the awake window
     }
     lastPublishTime = millis();
     // Fall through to setup web server and continue
@@ -1530,6 +1580,17 @@ void setup() {
 }
 
 void loop() {
+  // With deep sleep enabled, never stay awake past the window, even if WiFi/MQTT is down
+  #ifndef DISABLE_DEEP_SLEEP
+    if (deepSleepSeconds == 0) {
+      awakeUntilMs = 0;
+    } else if (awakeUntilMs == 0) {
+      awakeUntilMs = millis() + DEEP_SLEEP_AWAKE_WINDOW_MS;
+    } else if ((long)(millis() - awakeUntilMs) >= 0) {
+      enterDeepSleepIfEnabled();
+    }
+  #endif
+
   // Handle web requests first for responsiveness
   #if HTTP_SERVER_ENABLED
     server.handleClient();
@@ -1646,8 +1707,8 @@ void loop() {
     if (rssi < WIFI_MIN_RSSI) {
       Serial.printf("[WARNING] Signal too weak (%d dBm), deferring MQTT publish\n", rssi);
       lastPublishTime = now;  // Reset timer to retry later
-      // Still call OTA.handle() if deep sleep disabled
-      if (deepSleepSeconds == 0) {
+      // Still service OTA
+      if (otaStarted) {
         ArduinoOTA.handle();
       }
       return;  // Skip this cycle
@@ -1707,9 +1768,13 @@ void loop() {
     }
   #endif
   
-  // Handle OTA updates (only when deep sleep is disabled)
-  // When deep sleep is enabled, device sleeps and OTA is unavailable
-  if (deepSleepSeconds == 0) {
+  // WiFi may only have come up after setup() (e.g. router still booting)
+  if (!otaStarted && WiFi.status() == WL_CONNECTED) {
+    setupOTA();
+  }
+
+  // Handle OTA updates whenever awake (including the deep sleep awake window)
+  if (otaStarted) {
     ArduinoOTA.handle();
   }
   
