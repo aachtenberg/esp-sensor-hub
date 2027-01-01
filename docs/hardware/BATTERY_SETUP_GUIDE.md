@@ -91,6 +91,13 @@ Connections:
   OUT- : Output negative - ESP32 ground
 ```
 
+### ⚠️ Never connect the ESP32's USB port while the battery is connected
+
+In this design TP4056 OUT+ feeds the ESP32's VIN pin. Plugging USB into the ESP32 puts about 5V on VIN, which can flow back to the battery and bypass the TP4056's 4.2V charge limit, overcharging the cell.
+
+- **To flash over USB:** disconnect the battery first.
+- **To charge:** use only the TP4056's own USB port.
+
 ### LED Indicators
 
 | Red LED | Blue/Green LED | Status |
@@ -669,7 +676,7 @@ WITH Protection:           WITHOUT Protection:
 If housing the battery/electronics in an enclosure:
 - **Ventilation required** - Don't seal completely (battery can vent gas if damaged)
 - **Heat dissipation** - ESP32 + charging can generate heat
-- **Access to USB port** - For charging/programming
+- **Access to USB ports** - TP4056 port for charging; ESP32 port for programming with the battery disconnected
 - **Strain relief** - Secure wires so they don't pull on solder joints
 
 ## Troubleshooting
