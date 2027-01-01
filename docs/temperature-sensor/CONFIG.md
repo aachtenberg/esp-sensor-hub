@@ -330,10 +330,10 @@ Deep sleep devices use smart WiFi retry logic to conserve battery:
 ```
 
 **Manual Reconfiguration**:
-- **Double-tap reset button** to force WiFiManager portal
+- **Press reset three times** (each within about 2 seconds of the last, ESP32) to force WiFiManager portal
 - Device creates "Temp-DEVICE-Setup" AP
 - Connect and configure WiFi credentials
-- Portal only starts on explicit double-tap, never on transient failures
+- Portal only starts on explicit triple-reset, never on transient failures
 4. Monitor MQTT for temperature messages (proves device is waking)
 5. If stuck sleeping, manually reset device
 

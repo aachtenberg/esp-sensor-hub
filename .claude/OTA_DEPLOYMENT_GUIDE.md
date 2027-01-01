@@ -18,16 +18,21 @@ sed -i 's/FIRMWARE_VERSION_PATCH=X/FIRMWARE_VERSION_PATCH=Y/g' temperature-senso
 ### 2. Build Firmware
 ```bash
 cd temperature-sensor
-pio run -e esp32dev-battery    # For battery-powered ESP32 (Sauna, Spa)
+pio run -e esp32dev-battery    # For battery-powered ESP32 (Sauna)
+pio run -e esp32-spa           # For mains ESP32-S3 (Spa)
 pio run -e esp32-small-garage  # For mains ESP32 with OLED (Small Garage)
 pio run -e esp8266             # For ESP8266 devices (Pump House, Main Cottage, Mobile Temp Sensor)
 ```
 
 ### 3. Flash via OTA
 ```bash
-# For battery-powered ESP32 (Sauna, Spa)
+# For battery-powered ESP32 (Sauna)
 export PLATFORMIO_UPLOAD_FLAGS="--auth=<OTA_PASSWORD>"
 pio run -e esp32dev-battery -t upload --upload-port <IP_ADDRESS>
+
+# For Spa (ESP32-S3)
+export PLATFORMIO_UPLOAD_FLAGS="--auth=<OTA_PASSWORD>"
+pio run -e esp32-spa -t upload --upload-port <IP_ADDRESS>
 
 # For Small Garage (ESP32 with OLED)
 export PLATFORMIO_UPLOAD_FLAGS="--auth=<OTA_PASSWORD>"
@@ -43,10 +48,19 @@ Check device health endpoint:
 ```bash
 curl http://<IP_ADDRESS>/health
 ```
+Check that the version changed and the uptime reset. Don't rely on the uploader: some versions report success for an image the device rejected. Battery devices have no HTTP server, so check the MQTT `status` topic instead.
+
+**`OTA update failed: End Failed` after a full upload** can mean the image is for the wrong chip (e.g. an ESP32 image sent to an ESP32-S3). Confirm the chip with `esptool.py flash_id` over USB. The `/health` `board` field is not reliable for this.
 
 ## Device-Specific Notes
 
-### ESP32 Battery Devices (Sauna, Spa) - `esp32dev-battery`
+### Spa - `esp32-spa` (OTA) / `esp32-spa-serial` (USB)
+- ESP32-S3 (8MB flash, 8MB PSRAM), mains-powered
+- HTTP server enabled (API endpoints only)
+- Deep sleep and battery monitoring disabled
+
+### ESP32 Battery Devices (Sauna) - `esp32dev-battery`
+- **Disconnect the battery before connecting USB to the ESP32** (see docs/hardware/BATTERY_SETUP_GUIDE.md)
 - Battery-powered with deep sleep capability
 - OLED disabled for power saving
 - HTTP server disabled (battery mode)

@@ -5,7 +5,7 @@ WiFi-enabled temperature monitoring with DS18B20 sensors for environmental track
 ## Features
 
 - **DS18B20 Sensor**: Waterproof 1-Wire digital temperature sensor (-55°C to +125°C)
-- **WiFi Configuration**: WiFiManager portal with double-reset detection
+- **WiFi Configuration**: WiFiManager portal with triple-reset detection (ESP32)
 - **MQTT Integration**: Real-time temperature publishing to MQTT broker
 - **OTA Updates**: Over-the-air firmware updates via ArduinoOTA
 - **Battery Support**: Optional battery voltage monitoring (ESP32)
@@ -98,7 +98,9 @@ On first boot, device creates access point:
 - **Portal**: Open browser to `http://192.168.4.1`
 - **Configure**: Select WiFi network, enter password, set device name
 
-**Double-Reset to Reconfigure**: Press reset button twice within 10 seconds to open portal again.
+**Triple-Reset to Reconfigure (ESP32)**: Press reset three times, each within about 2 seconds of the last, to open the portal again.
+
+**If the saved network is unavailable at boot** (e.g. the router is still starting after a power outage), an ESP32 carries on offline and keeps retrying. An ESP8266 has no reset detection, so it opens the portal for 3 minutes first, then keeps retrying.
 
 ### 4. Subsequent Uploads (OTA)
 
@@ -116,7 +118,7 @@ pio run -e esp32dev -t upload --upload-port 192.168.0.X  # ESP32
 ## Configuration
 
 ### Device Name
-Set via WiFiManager portal on first boot or after double-reset. Used for:
+Set via WiFiManager portal on first boot or after triple-reset. Used for:
 - MQTT topic prefix: `esp-sensor-hub/{device-name}/`
 - OTA hostname
 - Display name
@@ -132,7 +134,11 @@ mosquitto_pub -h BROKER -t "esp-sensor-hub/Spa/command" -m "deepsleep 30"
 mosquitto_pub -h BROKER -t "esp-sensor-hub/Spa/command" -m "deepsleep 0"
 ```
 
-**Configuration persists** across reboots (stored in SPIFFS/LittleFS).
+**Configuration persists** across reboots (stored in SPIFFS/LittleFS). On ESP32 (v1.0.57+), any boot that isn't a timer wake stays awake for 2 minutes to accept MQTT commands and OTA, then goes back to sleeping. An ESP8266 still turns deep sleep off after a manual reset.
+
+A sleeping device only listens for about 5 seconds per wake: repeat the command until it is confirmed on the `events` topic, or press reset once to get the 2-minute window.
+
+Don't enable deep sleep on ESP32 firmware older than v1.0.57: about every sixth wake is mistaken for a crash loop and opens the config portal.
 
 **ESP8266 Deep Sleep**: Requires GPIO16 → RST hardware modification (disabled by default via `DISABLE_DEEP_SLEEP` flag)
 
@@ -244,8 +250,8 @@ mosquitto_pub -h BROKER -t "esp-sensor-hub/Pump-House/command" -m "deepsleep 30"
 - **Pump House** (ESP8266 @ 192.168.0.122) - v1.0.8
 - **Main Cottage** (ESP8266 @ 192.168.0.139) - v1.0.8
 - **Small Garage** (ESP32 @ 192.168.0.176) - v1.0.8, OLED display
-- **Spa** (ESP32 @ 192.168.0.196) - v1.0.8, battery-powered
-- **Sauna** (ESP32 @ 192.168.0.135) - v1.0.8, battery-powered
+- **Spa** (ESP32-S3 @ 192.168.0.15) - v1.0.56, mains-powered, env `esp32-spa`
+- **Sauna** (ESP32 @ 192.168.0.136) - v1.0.57, battery-powered, 5-minute deep sleep, env `esp32dev-battery`
 - **Mobile Temp Sensor** (ESP8266) - v1.0.8
 - **Big Garage** (ESP32) - Active
 - **Temp Sensor** (Unknown) - Active
@@ -261,7 +267,7 @@ mosquitto_pub -h BROKER -t "esp-sensor-hub/Pump-House/command" -m "deepsleep 30"
 
 ### WiFi Connection Issues
 
-1. **Double-reset**: Press reset button twice within 10 seconds to open portal
+1. **Triple-reset (ESP32)**: Press reset three times, each within about 2 seconds of the last, to open portal
 2. **Check SSID**: Look for access point named after device
 3. **Portal timeout**: 5 minutes (300 seconds), then uses saved config
 4. **Signal strength**: Move closer to router, check RSSI in status messages
